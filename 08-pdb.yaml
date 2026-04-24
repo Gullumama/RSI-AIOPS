@@ -1,0 +1,45 @@
+# ============================================================
+# PodDisruptionBudget: aiops-ui
+# Ensures at least 2 of 3 UI replicas always available
+# during node drains or cluster upgrades
+# ============================================================
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aiops-ui-pdb
+  namespace: trino
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: aiops-ui
+
+---
+# ============================================================
+# PodDisruptionBudget: k8sgpt
+# ============================================================
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: k8sgpt-pdb
+  namespace: trino
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: k8sgpt
+
+---
+# ============================================================
+# PodDisruptionBudget: ollama
+# ============================================================
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ollama-pdb
+  namespace: trino
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: ollama

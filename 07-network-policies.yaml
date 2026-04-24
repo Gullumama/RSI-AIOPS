@@ -1,0 +1,105 @@
+# ============================================================
+# NetworkPolicy: Deny all ingress by default in trino namespace
+# Then allow only required paths explicitly
+# ============================================================
+
+# Default deny all ingress
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: trino
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# Allow: UI → aiops-agent (port 8000)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ui-to-agent
+  namespace: trino
+spec:
+  podSelector:
+    matchLabels:
+      app: aiops-agent
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: aiops-ui
+      ports:
+        - protocol: TCP
+          port: 8000
+
+---
+# Allow: aiops-agent → ollama (port 11434)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-agent-to-ollama
+  namespace: trino
+spec:
+  podSelector:
+    matchLabels:
+      app: ollama
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: aiops-agent
+        - podSelector:
+            matchLabels:
+              app: k8sgpt
+        - podSelector:
+            matchLabels:
+              job-type: model-init
+      ports:
+        - protocol: TCP
+          port: 11434
+
+---
+# Allow: aiops-agent → k8sgpt (port 8080)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-agent-to-k8sgpt
+  namespace: trino
+spec:
+  podSelector:
+    matchLabels:
+      app: k8sgpt
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: aiops-agent
+      ports:
+        - protocol: TCP
+          port: 8080
+
+---
+# Allow: External traffic → UI LoadBalancer (port 3000)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-external-to-ui
+  namespace: trino
+spec:
+  podSelector:
+    matchLabels:
+      app: aiops-ui
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 3000

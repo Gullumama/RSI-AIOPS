@@ -1,0 +1,167 @@
+# ============================================================
+# PersistentVolumeClaim: Ollama model storage
+# Models are large (~4GB+), must persist across pod restarts
+# ============================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-models-pvc
+  namespace: trino
+  labels:
+    app: ollama
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: gp2   # Change to your EKS StorageClass (gp2, gp3, etc.)
+  resources:
+    requests:
+      storage: 30Gi        # Enough for llama3.2 + buffer
+
+---
+# ============================================================
+# Deployment: Ollama
+# Single replica — shared LLM serving backend
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: trino
+  labels:
+    app: ollama
+    version: "3.0.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ollama
+  strategy:
+    type: Recreate   # Required for ReadWriteOnce PVC
+  template:
+    metadata:
+      labels:
+        app: ollama
+    spec:
+      # No special SA needed for Ollama — it doesn't call k8s API
+      containers:
+        - name: ollama
+          image: # YOUR REPO
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 11434
+              name: http
+          env:
+            - name: OLLAMA_HOST
+              value: "0.0.0.0"
+            - name: OLLAMA_KEEP_ALIVE
+              value: "24h"
+          volumeMounts:
+            - name: ollama-models
+              mountPath: /root/.ollama
+          resources:
+            requests:
+              cpu: "2"
+              memory: "16Gi"
+            limits:
+              cpu: "4"
+              memory: "20Gi"
+              # Uncomment below if your EKS nodes have GPU:
+              # nvidia.com/gpu: "1"
+          readinessProbe:
+            httpGet:
+              path: /api/tags
+              port: 11434
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 5
+          livenessProbe:
+            httpGet:
+              path: /api/tags
+              port: 11434
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 3
+      volumes:
+        - name: ollama-models
+          persistentVolumeClaim:
+            claimName: ollama-models-pvc
+      # Ensure Ollama lands on a node with enough memory
+      # affinity:
+      #   nodeAffinity:
+      #     preferredDuringSchedulingIgnoredDuringExecution:
+      #       - weight: 100
+      #         preference:
+      #           matchExpressions:
+      #             - key: node.kubernetes.io/instance-type
+      #               operator: In
+      #               values:
+      #                 - m5.2xlarge
+      #                 - m5.4xlarge
+      #                 - c5.2xlarge
+      #                 - c5.4xlarge
+
+---
+# ============================================================
+# Service: Ollama — ClusterIP (internal only)
+# Only aiops-agent and k8sgpt should reach this
+# ============================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama-service
+  namespace: trino
+  labels:
+    app: ollama
+spec:
+  type: ClusterIP
+  selector:
+    app: ollama
+  ports:
+    - name: http
+      port: 11434
+      targetPort: 11434
+      protocol: TCP
+
+---
+# ============================================================
+# Job: Pull llama3.2 model into Ollama on first deploy
+# Run once after Ollama pod is Ready
+# ============================================================
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ollama-model-pull
+  namespace: trino
+  labels:
+    app: ollama
+    job-type: model-init
+spec:
+  ttlSecondsAfterFinished: 300
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: model-puller
+          image: curlimages/curl:latest
+          command:
+            - sh
+            - -c
+            - |
+              echo "Waiting for Ollama to be ready..."
+              until curl -sf http://ollama-service.trino.svc.cluster.local:11434/api/tags; do
+                echo "Ollama not ready yet, retrying in 10s..."
+                sleep 10
+              done
+              echo "Pulling llama3.2 model..."
+              curl -X POST http://ollama-service.trino.svc.cluster.local:11434/api/pull \
+                -H "Content-Type: application/json" \
+                -d '{"name": "qwen2.5:14b"}' \
+                --no-buffer
+              echo "Model pull complete!"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "200m"
+              memory: "256Mi"

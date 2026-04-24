@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aiops-agent-config
+  namespace: trino
+  labels:
+    app: aiops-agent
+data:
+  # Target namespaces to monitor (comma-separated or "all")
+  WATCH_NAMESPACES: "all"
+
+  # Ollama endpoint (internal ClusterIP service)
+  OLLAMA_BASE_URL: "http://ollama-service.trino.svc.cluster.local:11434"
+  OLLAMA_MODEL: "qwen2.5:14b"
+
+  # k8sgpt endpoint (internal ClusterIP service)
+  K8SGPT_BASE_URL: "http://k8sgpt-service.trino.svc.cluster.local:8080"
+
+  # Scan interval in seconds
+  SCAN_INTERVAL: "60"
+
+  # Log level
+  LOG_LEVEL: "INFO"
+
+  # Agent version
+  AGENT_VERSION: "3.0.0"
+
+  # Detection thresholds
+  RESTART_THRESHOLD: "3"
+  CPU_THRESHOLD: "80"
+  MEMORY_THRESHOLD: "85"
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8sgpt-config
+  namespace: trino
+  labels:
+    app: k8sgpt
+data:
+  config.yaml: |
+    kubeconfig: ""
+    kubecontext: ""
+    model: "llama3.2"
+    backend: "ollama"
+    ollama:
+      url: "http://ollama-service.trino.svc.cluster.local:11434"
+      model: "llama3.2"
+    filters: []
+    language: "english"
+    nocache: false
+    namespaces: []

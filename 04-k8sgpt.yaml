@@ -1,0 +1,100 @@
+# ============================================================
+# Deployment: k8sgpt
+# Runs in serve mode — exposes REST API for aiops-agent
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8sgpt
+  namespace: trino
+  labels:
+    app: k8sgpt
+    version: "3.0.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: k8sgpt
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: k8sgpt
+    spec:
+      serviceAccountName: k8sgpt-sa
+      containers:
+        - name: k8sgpt
+          image: ghcr.io/k8sgpt-ai/k8sgpt:latest
+          imagePullPolicy: Always
+          args:
+            - serve
+            - --port=8080
+            - --backend=ollama
+            - --model=qwen2.5:14b
+          env:
+            - name: OLLAMA_BASE_URL
+              value: "http://ollama-service.trino.svc.cluster.local:11434"
+            - name: K8SGPT_MODEL
+              value: "qwen2.5:14b"
+            - name: K8SGPT_BACKEND
+              value: "ollama"
+            - name: LOG_LEVEL
+              value: "info"
+          ports:
+            - containerPort: 8080
+              name: http
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 40
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: k8sgpt-config
+              mountPath: /root/.config/k8sgpt
+              readOnly: true
+      volumes:
+        - name: k8sgpt-config
+          configMap:
+            name: k8sgpt-config
+
+---
+# ============================================================
+# Service: k8sgpt — ClusterIP (internal only)
+# Only aiops-agent should call this
+# ============================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8sgpt-service
+  namespace: trino
+  labels:
+    app: k8sgpt
+spec:
+  type: ClusterIP
+  selector:
+    app: k8sgpt
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP

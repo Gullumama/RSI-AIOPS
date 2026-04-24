@@ -1,0 +1,160 @@
+# ============================================================
+# PersistentVolumeClaim: aiops-agent incident storage
+# Stores RCA results so UI can read them
+# ============================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aiops-incidents-pvc
+  namespace: trino
+  labels:
+    app: aiops-agent
+spec:
+  accessModes:
+    - ReadWriteOnce   # Single agent writes; UI reads via API
+  storageClassName: gp2
+  resources:
+    requests:
+      storage: 5Gi
+
+---
+# ============================================================
+# Deployment: aiops-agent
+# Single replica (leader pattern) — safe for production
+# Scale to 3 only after adding Redis + leader election
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-agent
+  namespace: trino
+  labels:
+    app: aiops-agent
+    version: "3.0.0"
+spec:
+  replicas: 1          # Keep at 1 until leader election is implemented
+  selector:
+    matchLabels:
+      app: aiops-agent
+  strategy:
+    type: Recreate     # Avoid duplicate scanning during rollout
+  template:
+    metadata:
+      labels:
+        app: aiops-agent
+    spec:
+      serviceAccountName: aiops-agent-sa
+      containers:
+        - name: aiops-agent
+          # ⚠️  REPLACE with your actual image from your registry
+          image: YOUR_REGISTRY/aiops-agent:3.0.0
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+          env:
+            - name: WATCH_NAMESPACES
+              valueFrom:
+                configMapKeyRef:
+                  name: aiops-agent-config
+                  key: WATCH_NAMESPACES
+            - name: OLLAMA_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: aiops-agent-config
+                  key: OLLAMA_BASE_URL
+            - name: OLLAMA_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: aiops-agent-config
+                  key: OLLAMA_MODEL
+            - name: K8SGPT_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: aiops-agent-config
+                  key: K8SGPT_BASE_URL
+            - name: SCAN_INTERVAL
+              valueFrom:
+                configMapKeyRef:
+                  name: aiops-agent-config
+                  key: SCAN_INTERVAL
+            - name: LOG_LEVEL
+              valueFrom:
+                configMapKeyRef:
+                  name: aiops-agent-config
+                  key: LOG_LEVEL
+            - name: RESTART_THRESHOLD
+              valueFrom:
+                configMapKeyRef:
+                  name: aiops-agent-config
+                  key: RESTART_THRESHOLD
+            - name: CPU_THRESHOLD
+              valueFrom:
+                configMapKeyRef:
+                  name: aiops-agent-config
+                  key: CPU_THRESHOLD
+            - name: MEMORY_THRESHOLD
+              valueFrom:
+                configMapKeyRef:
+                  name: aiops-agent-config
+                  key: MEMORY_THRESHOLD
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          volumeMounts:
+            - name: incidents-storage
+              mountPath: /app/data
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 3
+      volumes:
+        - name: incidents-storage
+          persistentVolumeClaim:
+            claimName: aiops-incidents-pvc
+      # Restart policy for always-on behavior
+      restartPolicy: Always
+
+---
+# ============================================================
+# Service: aiops-agent — ClusterIP
+# UI talks to this to fetch incidents and RCA data
+# ============================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-agent-service
+  namespace: trino
+  labels:
+    app: aiops-agent
+spec:
+  type: ClusterIP
+  selector:
+    app: aiops-agent
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      protocol: TCP

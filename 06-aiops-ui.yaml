@@ -1,0 +1,151 @@
+# ============================================================
+# Deployment: aiops-ui (React Dashboard)
+# 3 replicas — stateless, safe to scale freely
+# ============================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-ui
+  namespace: trino
+  labels:
+    app: aiops-ui
+    version: "3.0.0"
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: aiops-ui
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app: aiops-ui
+    spec:
+      # UI doesn't need k8s API access — no custom SA required
+      containers:
+        - name: aiops-ui
+          # ⚠️  REPLACE with your actual image from your registry
+          image: YOUR_REGISTRY/aiops-ui:3.0.0
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3000
+              name: http
+          env:
+            # Backend API URL — points to agent service internally
+            - name: REACT_APP_API_URL
+              value: "http://aiops-agent-service.trino.svc.cluster.local:8000"
+            # If using Nginx to serve and proxy, set this:
+            - name: AGENT_API_ENDPOINT
+              value: "http://aiops-agent-service.trino.svc.cluster.local:8000"
+            - name: NODE_ENV
+              value: "production"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            failureThreshold: 3
+      # Spread UI pods across availability zones
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: aiops-ui
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: aiops-ui
+                topologyKey: kubernetes.io/hostname
+
+---
+# ============================================================
+# Service: aiops-ui — LoadBalancer (EKS ALB)
+# This gives you the public URL to access the dashboard
+# ============================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-ui-service
+  namespace: trino
+  labels:
+    app: aiops-ui
+  annotations:
+    # AWS Load Balancer Controller annotations
+    service.beta.kubernetes.io/aws-load-balancer-type: "external"
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+    # Optional: add your SSL certificate ARN here
+    # service.beta.kubernetes.io/aws-load-balancer-ssl-cert: "arn:aws:acm:REGION:ACCOUNT:certificate/CERT-ID"
+    # service.beta.kubernetes.io/aws-load-balancer-ssl-ports: "443"
+spec:
+  type: LoadBalancer
+  selector:
+    app: aiops-ui
+  ports:
+    - name: http
+      port: 80
+      targetPort: 3000
+      protocol: TCP
+    # Uncomment if using HTTPS:
+    # - name: https
+    #   port: 443
+    #   targetPort: 3000
+    #   protocol: TCP
+
+---
+# ============================================================
+# HorizontalPodAutoscaler: aiops-ui
+# Auto-scales between 3-6 replicas based on CPU
+# ============================================================
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: aiops-ui-hpa
+  namespace: trino
+  labels:
+    app: aiops-ui
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: aiops-ui
+  minReplicas: 3
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
